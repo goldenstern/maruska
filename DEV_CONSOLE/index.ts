@@ -81,6 +81,7 @@ import {
   isExecutorSession,
   isExecutorTab,
   isForeignSession,
+  isJunkRoot,
   isRateLimited,
   loadLedger,
   liveExecutorConflict,
@@ -285,16 +286,16 @@ export default Plugin.define({
   async setup(ctx) {
     // Canonical location: the project the plugin instance was loaded for.
     const root = ctx.location.project?.canonical ?? ctx.location.project?.directory ?? ctx.location.directory
-    // T135-уточнение (декрет Основателя 29.10, дословно): «МНЕ НУЖНА КОНСОЛЬ
-    // ОТКРЫТАЯ В КАЖДОМ РЕПО ТОЛЬКО НА ТОТ РЕПО» — консоль живёт в каждом
-    // ГИТ-репозитории (это его UX: панель рядом с чатом внутри репо).
-    // Инцидент 29.10 был НЕ в пер-репо-консоли, а в свалке: плагин грузился
-    // и в НЕ-репо (home/Temp — probe-дети T132), где усыновлял всё подряд и
-    // сыпал портреты на чужие чаты. Scope: только GIT-репозитории (есть .git
-    // в корне или родителе); чаты/сессии ЧУЖИХ проектов в леджер не попадают
-    // (isLocalSession + фид по своему репо) — консоль репо видит только его.
-    if (!existsSync(join(root, ".git")) && !existsSync(join(dirname(root), ".git"))) {
-      console.log(`[dev-console] non-git root, inert: ${root}`)
+    // T198 (заказ Основателя 09.12, «мб это надо подфиксить?»): git-гейт
+    // (декрет T135 «консоль в каждом репо») инертно вырубал обвязку в НОВЫХ
+    // папках-проектах без .git — J:\KABALOT\VICZ обвязка не встала, пришлось
+    // git init руками. Инцидент 29.10 (T132: усыновление probe-сессий в
+    // свалке Temp) закрывается скопом сессий по каталогу (isLocalSession ниже
+    // — git ему не нужен) + явным мусорным корнем (isJunkRoot, state.ts):
+    // в Temp/AppData/дом-свалку/корень диска консоль по-прежнему НЕ встаёт.
+    // Репозиторий больше не обязателен — только запрещён мусор.
+    if (isJunkRoot(root)) {
+      console.log(`[dev-console] junk root, inert: ${root}`)
       return
     }
     const stateFile = join(root, "DEVATA", "state.json")

@@ -8,7 +8,7 @@ import fs from "node:fs"
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { applyOp, applyTabFeed, autoBlinkAction, beginAgent, batchHorizon, BLINK_GLYPHS, blinkCycle, blinkRestore, calcInstanceSpeed, calcRepoSpeed, chooseChildModel, chooseModelByClass, childModelAllowed, CHILD_KEY_TO_MODEL, CHILD_KEYS, CHILD_MODELS, childPool, COOLDOWN_MS, DAEMON_EMOJI, demonName, DEMON_MODEL, describeTab, dropOwnFromForeign, EFF_GAP_MS, ensureTabEff, errorTextOfPayload, flushTabEffActivity, formatCountersSignature, formatInstanceCountersSignature, formatModelClassToken, formatOverrunSuffix, formatQuotaHeader, formatRepoSpeed, formatTabEff, FREE_POOL, freshLedger, INSTANCE_CLASS, INSTANCE_EMOJI, INSTANCE_MODEL, INSTANCE_PATH, instanceClass, instancePlanAcc, instancePool, isExecutorSession, isForeignDirectory, isForeignSession, isFreeModel, isRateLimited, learnEta, liveOverrunMin, loadLedger, liveExecutorConflict, mergeLedger, mergeQuota, modelForKey, modelPole, modelSpeedFactor, modelStats, modelUsable, normalizeDirPath, normalizeTitle, noteTabEffWork, NEMOTRON_MODEL, noteOverrun, openTasksOf, overrunOfDay, overrunWakeReason, OVERRUN_WAKE_FACTOR, parseActiveSessions, parseConsoleQuota, parseLsFiles, parseNumstat, parseSessionFeed, parseChildFeed, attachTabChildren, personaTitle, planEtaForTask, planPercent, poleModels, project, projectCounters, projectTabs, projectWorksheet, POLICY_MODELS, applySelfReport, classifyAgentError, noSelfReportReason, noteInjection, noteAgentProgress, noteAgentUsage, noteAgentTool, noteAgentRequest, noteOrientationCheck, NO_SELF_REPORT, NO_SELF_REPORT_MIN, ORIENTATION_N, quotaFallbackModel, quotaGuardUsage, quotaWarning, recordModelResult, recordModelResultByClass, rekeyAgent, renderConsoleHtml, reserveLedgerId, reserveModel, resetModelCooldowns, ROLLING_WINDOW_MIN, rollingUsage, saveLedger, settleAgent, SETTLED_FRESH_MS, setModelCooldown, settleOnEvent, settleOnTurn, SETTLE_IDLE_MS, markAgentError, syncTabTitle, tabOverrunMin, TAB_FRESH_MS, TAB_IDLE_MS, tabStatus, taskClass, timeAwarePercent, upsertTab, wakeMessage, zombieSettleReason, type InstanceDiffSnapshot, type InstanceEditEvent, type InstanceSpeed, type Ledger, type OpInput, type TabEff, type Task, type TaskClass } from "./state.ts"
+import { applyOp, applyTabFeed, autoBlinkAction, beginAgent, batchHorizon, BLINK_GLYPHS, blinkCycle, blinkRestore, calcInstanceSpeed, calcRepoSpeed, chooseChildModel, chooseModelByClass, childModelAllowed, CHILD_KEY_TO_MODEL, CHILD_KEYS, CHILD_MODELS, childPool, COOLDOWN_MS, DAEMON_EMOJI, demonName, DEMON_MODEL, describeTab, dropOwnFromForeign, EFF_GAP_MS, ensureTabEff, errorTextOfPayload, flushTabEffActivity, formatCountersSignature, formatInstanceCountersSignature, formatModelClassToken, formatOverrunSuffix, formatQuotaHeader, formatRepoSpeed, formatTabEff, FREE_POOL, freshLedger, INSTANCE_CLASS, INSTANCE_EMOJI, INSTANCE_MODEL, INSTANCE_PATH, instanceClass, instancePlanAcc, instancePool, isExecutorSession, isForeignDirectory, isForeignSession, isJunkRoot, isFreeModel, isRateLimited, learnEta, liveOverrunMin, loadLedger, liveExecutorConflict, mergeLedger, mergeQuota, modelForKey, modelPole, modelSpeedFactor, modelStats, modelUsable, normalizeDirPath, normalizeTitle, noteTabEffWork, NEMOTRON_MODEL, noteOverrun, openTasksOf, overrunOfDay, overrunWakeReason, OVERRUN_WAKE_FACTOR, parseActiveSessions, parseConsoleQuota, parseLsFiles, parseNumstat, parseSessionFeed, parseChildFeed, attachTabChildren, personaTitle, planEtaForTask, planPercent, poleModels, project, projectCounters, projectTabs, projectWorksheet, POLICY_MODELS, applySelfReport, classifyAgentError, noSelfReportReason, noteInjection, noteAgentProgress, noteAgentUsage, noteAgentTool, noteAgentRequest, noteOrientationCheck, NO_SELF_REPORT, NO_SELF_REPORT_MIN, ORIENTATION_N, quotaFallbackModel, quotaGuardUsage, quotaWarning, recordModelResult, recordModelResultByClass, rekeyAgent, renderConsoleHtml, reserveLedgerId, reserveModel, resetModelCooldowns, ROLLING_WINDOW_MIN, rollingUsage, saveLedger, settleAgent, SETTLED_FRESH_MS, setModelCooldown, settleOnEvent, settleOnTurn, SETTLE_IDLE_MS, markAgentError, syncTabTitle, tabOverrunMin, TAB_FRESH_MS, TAB_IDLE_MS, tabStatus, taskClass, timeAwarePercent, upsertTab, wakeMessage, zombieSettleReason, type InstanceDiffSnapshot, type InstanceEditEvent, type InstanceSpeed, type Ledger, type OpInput, type TabEff, type Task, type TaskClass } from "./state.ts"
 import { cpuGate, getCpuState, isCpuProbeRunning, probeAndUpdate, resetCpuState, updateCpuState, type CpuSample } from "./cpu.ts"
 import { exportsOf, gapsIn, importsOf } from "./import_gate.ts" // T130: гейт идентификаторов (импорт↔экспорт)
 import { fileURLToPath } from "node:url"
@@ -4796,6 +4796,25 @@ test("T104(1): чужой = доказано — normalizeDirPath / isForeignDir
   assert.equal(isForeignSession("ses_new", undefined, root, tabs), false, "путь молчит → не чужая")
   // незарегистрированная + доказанный чужой путь → чужая
   assert.equal(isForeignSession("ses_new", "J:\\KABALOT\\N00sphere", root, tabs), true, "путь доказал иную папку")
+})
+
+test("T198: мусорный корень — консоль инертна; папка-проект без .git — живая", () => {
+  const home = "C:\\Users\\operator"
+  // мусор: дом-свалка, корень диска, Temp/AppData/cache/.local/node_modules/.git по пути
+  assert.equal(isJunkRoot(home, home), true, "дом-свалка — inert")
+  assert.equal(isJunkRoot("C:\\Users\\operator\\AppData\\Local\\Temp\\opencode", home), true, "Temp (T132-класс) — inert")
+  assert.equal(isJunkRoot("C:\\Users\\operator\\.local\\share\\opencode", home), true, ".local — inert")
+  assert.equal(isJunkRoot("J:\\proj\\node_modules\\x", home), true, "node_modules — inert")
+  assert.equal(isJunkRoot("C:\\Users\\operator\\.cache", home), true, ".cache — inert")
+  assert.equal(isJunkRoot("C:\\", home), true, "корень диска — inert")
+  assert.equal(isJunkRoot("", home), true, "пустой путь — inert")
+  // живые рабочие места: git не обязателен
+  assert.equal(isJunkRoot("J:\\KABALOT\\VICZ", home), false, "новая папка-проект без .git — ЖИВАЯ")
+  assert.equal(isJunkRoot("C:\\Users\\operator\\Developer\\pipeline-setup", home), false, "проект в доме — живой")
+  assert.equal(isJunkRoot("D:\\scratch\\myapp", home), false, "произвольная папка — живая")
+  // env-fallback: home не задан → работают только сегментные правила
+  assert.equal(isJunkRoot("C:\\Users\\operator\\Temp", null), true, "сегмент temp без home — inert")
+  assert.equal(isJunkRoot("J:\\KABALOT\\VICZ", null), false, "без home папка-проект — живая")
 })
 
 test("T104(1): dropOwnFromForeign — своя вкладка не может стоять в 🌍 ЧУЖИЕ", () => {

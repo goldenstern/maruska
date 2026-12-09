@@ -260,6 +260,34 @@ export function isForeignSession(sessionID: string, directory: unknown, root: st
   return isForeignDirectory(directory, root)
 }
 
+// T198 (заказ Основателя 09.12, «мб это надо подфиксить?»): гейт «только git-
+// репозитории» (декрет T135) инертно вырубал обвязку в новых папках-проектах
+// без .git — J:\KABALOT\VICZ обвязка не встала, пришлось git init руками.
+// Свалочный инцидент 29.10 (T132: плагин усыновлял probe-сессии в Temp)
+// закрывается НЕ git-гейтом, а скопом сессий по каталогу (isForeignDirectory
+// выше) + этим исключением: консоль НЕ встаёт в мусорных корнях (дом-свалка,
+// корень диска, Temp/AppData/ProgramData/cache/.local/node_modules/.git по
+// пути). Любая другая папка — рабочее место, git ему не обязателен.
+export function isJunkRoot(root: string, home?: string | null): boolean {
+  const r = normalizeDirPath(root)
+  if (r === null) return true // путь неизвестен/пустой → не берём
+  const h = normalizeDirPath(home ?? process.env.USERPROFILE ?? process.env.HOME ?? "")
+  if (h !== null && r === h) return true // домашняя свалка
+  if (/^[a-z]:$/.test(r)) return true // корень диска
+  const junk = new Set([
+    "temp",
+    "tmp",
+    "appdata",
+    "localappdata",
+    "programdata",
+    ".cache",
+    ".local",
+    "node_modules",
+    ".git",
+  ])
+  return r.split("\\").some((seg) => junk.has(seg))
+}
+
 // Страховка рендера/сохранения: своя вкладка не может стоять в 🌍 ЧУЖИЕ —
 // чистит и устаревшие записи леджера, и накопленную карту runtime.
 export function dropOwnFromForeign(
