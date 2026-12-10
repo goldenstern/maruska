@@ -59,6 +59,7 @@ function buildScreensOffFfi(bunffi: {
 }
 import {
   applyOp,
+  agentErrorFresh,
   autoBlinkAction,
   beginAgent,
   BLINK_GLYPHS,
@@ -2533,6 +2534,25 @@ export default Plugin.define({
             reason: `задача ${task.id} в ${task.state} — диспатч запрещён (ретрай не может перебить блок)`,
           }
         }
+        // T201 (P0, отчёт VICZ 09.12): свежий agent_error держит подавление
+        // диспатча ~60 мин, НЕЗАВИСИМО от того, снята ли пометка: T46-канон
+        // снимает agent_error первым же update/set_state(DOING)/beginAgent, и
+        // задача снова уходила в спавн —11 детей за 7ч под почасовую капу T193
+        // не попадали → петля BLOCKED→WAIT→спавн→труп. Гейт живёт во всех
+        // путях диспатча (ручной DOING+owner, авто-подхват), окно считается по
+        // agent_error_at; легаси-запись без штампа подавляется по пометке.
+        if (agentErrorFresh(task)) {
+          const leftMin = task.agent_error_at
+            ? Math.max(0, Math.ceil((Date.parse(task.agent_error_at) + 60 * 60_000 - Date.now()) / 60_000))
+            : null
+          return {
+            status: "skipped",
+            reason:
+              `агент-ошибка (T201): окно подавления диспатча ещё держится` +
+              (leftMin !== null ? ` (~${leftMin} мин)` : "") +
+              ` — смерть исполнителя ${task.agent_error_at ?? ""} не пережита, пометка могла быть снята, но окно ${task.id} не отпускает`,
+          }
+        }
         // T193 (шторм 17.11: 17 спавнов за 38 мин на мёртвом upstream): старая
         // капа (T132) считала только ОФОРМЛЕННЫЕ смерти (state=failed), а дети,
         // умершие молча (сессия создана, исполнения нет, settle-события нет),
@@ -2555,6 +2575,13 @@ export default Plugin.define({
             if (t && t.state !== "BLOCKED" && t.state !== "GATE" && t.state !== "DONE") {
               t.state = "BLOCKED"
               t.why = `ретрай-кап (T193): ${attempts1h} попыток / ${recentFails} смертей за час — авто-блок до разбора; снять может Основатель или оркестратор`
+              // T201: инфра-блок — авто-BLOCK рантайма. retry_at НЕ ставим (и
+              // сбрасываем, если висел от прежнего блока): авто-разблокировка
+              // T136 такую задачу в очередь не вернёт — петля BLOCKED→WAIT→
+              // спавн→труп замыкалась именно этим таймером. Снимает только
+              // человек/оркестратор (set_state чистит infra_block).
+              t.infra_block = true
+              t.retry_at = null
               save(l)
               console.log(`[dev-console] T193: ${task.id} авто-BLOCKED (${attempts1h} попыток / ${recentFails} смертей за час)`)
             }
@@ -4278,6 +4305,9 @@ export default Plugin.define({
         const candidate = [...l.tasks]
           .filter((t) => t.state === "WAIT")
           .filter((t) => !t.agent_error)
+          // T201: свежий agent_error (окно ~60 мин по agent_error_at) — задача
+          // не в очереди, даже если пометка уже снята update/set_state.
+          .filter((t) => !agentErrorFresh(t, nowMs))
           .filter((t) => !AUTO_PULL_PROTECTED.test(t.task ?? ""))
           .filter((t) => {
             if (!t.session_ref) return true
@@ -4401,6 +4431,9 @@ export default Plugin.define({
         let touched = 0
         for (const t of l.tasks) {
           if (t.state !== "BLOCKED" || !t.retry_at) continue
+          // T201: инфра-блок (авто-BLOCK рантайма, ретрай-кап T193) в очередь
+          // НЕ возвращаем — его снимает только человек/оркестратор (set_state).
+          if (t.infra_block) continue
           if (Date.parse(t.retry_at) > now) continue
           const res = applyOp(l, { op: "set_state", id: t.id, state: "WAIT" })
           if (!res.ok) continue

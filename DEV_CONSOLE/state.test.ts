@@ -8,7 +8,7 @@ import fs from "node:fs"
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { applyOp, applyTabFeed, autoBlinkAction, beginAgent, batchHorizon, BLINK_GLYPHS, blinkCycle, blinkRestore, calcInstanceSpeed, calcRepoSpeed, chooseChildModel, chooseModelByClass, childModelAllowed, CHILD_KEY_TO_MODEL, CHILD_KEYS, CHILD_MODELS, childPool, COOLDOWN_MS, DAEMON_EMOJI, demonName, DEMON_MODEL, describeTab, dropOwnFromForeign, EFF_GAP_MS, ensureTabEff, errorTextOfPayload, flushTabEffActivity, formatCountersSignature, formatInstanceCountersSignature, formatModelClassToken, formatOverrunSuffix, formatQuotaHeader, formatRepoSpeed, formatTabEff, FREE_POOL, freshLedger, INSTANCE_CLASS, INSTANCE_EMOJI, INSTANCE_MODEL, INSTANCE_PATH, instanceClass, instancePlanAcc, instancePool, isExecutorSession, isForeignDirectory, isForeignSession, isJunkRoot, isFreeModel, isRateLimited, learnEta, liveOverrunMin, loadLedger, liveExecutorConflict, mergeLedger, mergeQuota, modelForKey, modelPole, modelSpeedFactor, modelStats, modelUsable, normalizeDirPath, normalizeTitle, noteTabEffWork, NEMOTRON_MODEL, noteOverrun, openTasksOf, overrunOfDay, overrunWakeReason, OVERRUN_WAKE_FACTOR, parseActiveSessions, parseConsoleQuota, parseLsFiles, parseNumstat, parseSessionFeed, parseChildFeed, attachTabChildren, personaTitle, planEtaForTask, planPercent, poleModels, project, projectCounters, projectTabs, projectWorksheet, POLICY_MODELS, applySelfReport, classifyAgentError, noSelfReportReason, noteInjection, noteAgentProgress, noteAgentUsage, noteAgentTool, noteAgentRequest, noteOrientationCheck, NO_SELF_REPORT, NO_SELF_REPORT_MIN, ORIENTATION_N, quotaFallbackModel, quotaGuardUsage, quotaWarning, recordModelResult, recordModelResultByClass, rekeyAgent, renderConsoleHtml, reserveLedgerId, reserveModel, resetModelCooldowns, ROLLING_WINDOW_MIN, rollingUsage, saveLedger, settleAgent, SETTLED_FRESH_MS, setModelCooldown, settleOnEvent, settleOnTurn, SETTLE_IDLE_MS, markAgentError, syncTabTitle, tabOverrunMin, TAB_FRESH_MS, TAB_IDLE_MS, tabStatus, taskClass, timeAwarePercent, upsertTab, wakeMessage, zombieSettleReason, type InstanceDiffSnapshot, type InstanceEditEvent, type InstanceSpeed, type Ledger, type OpInput, type TabEff, type Task, type TaskClass } from "./state.ts"
+import { applyOp, applyTabFeed, autoBlinkAction, beginAgent, batchHorizon, BLINK_GLYPHS, blinkCycle, blinkRestore, calcInstanceSpeed, calcRepoSpeed, chooseChildModel, chooseModelByClass, childModelAllowed, CHILD_KEY_TO_MODEL, CHILD_KEYS, CHILD_MODELS, childPool, COOLDOWN_MS, DAEMON_EMOJI, demonName, DEMON_MODEL, describeTab, dropOwnFromForeign, EFF_GAP_MS, ensureTabEff, errorTextOfPayload, flushTabEffActivity, formatCountersSignature, formatInstanceCountersSignature, formatModelClassToken, formatOverrunSuffix, formatQuotaHeader, formatRepoSpeed, formatTabEff, FREE_POOL, freshLedger, INSTANCE_CLASS, INSTANCE_EMOJI, INSTANCE_MODEL, INSTANCE_PATH, instanceClass, instancePlanAcc, instancePool, isExecutorSession, isForeignDirectory, isForeignSession, isJunkRoot, isFreeModel, isRateLimited, learnEta, liveOverrunMin, loadLedger, liveExecutorConflict, mergeLedger, mergeQuota, modelForKey, modelPole, modelSpeedFactor, modelStats, modelUsable, normalizeDirPath, normalizeTitle, noteTabEffWork, NEMOTRON_MODEL, MIMO_MODEL, shortModelKey, noteOverrun, openTasksOf, overrunOfDay, overrunWakeReason, OVERRUN_WAKE_FACTOR, parseActiveSessions, parseConsoleQuota, parseLsFiles, parseNumstat, parseSessionFeed, parseChildFeed, attachTabChildren, personaTitle, planEtaForTask, planPercent, poleModels, project, projectCounters, projectTabs, projectWorksheet, POLICY_MODELS, applySelfReport, classifyAgentError, noSelfReportReason, noteInjection, noteAgentProgress, noteAgentUsage, noteAgentTool, noteAgentRequest, noteOrientationCheck, NO_SELF_REPORT, NO_SELF_REPORT_MIN, ORIENTATION_N, quotaFallbackModel, quotaGuardUsage, quotaWarning, recordModelResult, recordModelResultByClass, rekeyAgent, renderConsoleHtml, reserveLedgerId, reserveModel, resetModelCooldowns, ROLLING_WINDOW_MIN, rollingUsage, saveLedger, settleAgent, SETTLED_FRESH_MS, setModelCooldown, settleOnEvent, settleOnTurn, SETTLE_IDLE_MS, markAgentError, agentErrorFresh, isInfraBlock, AGENT_ERROR_SUPPRESS_MS, syncTabTitle, tabOverrunMin, TAB_FRESH_MS, TAB_IDLE_MS, tabStatus, taskClass, timeAwarePercent, upsertTab, wakeMessage, zombieSettleReason, type InstanceDiffSnapshot, type InstanceEditEvent, type InstanceSpeed, type Ledger, type OpInput, type TabEff, type Task, type TaskClass } from "./state.ts"
 import { cpuGate, getCpuState, isCpuProbeRunning, probeAndUpdate, resetCpuState, updateCpuState, type CpuSample } from "./cpu.ts"
 import { exportsOf, gapsIn, importsOf } from "./import_gate.ts" // T130: гейт идентификаторов (импорт↔экспорт)
 import { fileURLToPath } from "node:url"
@@ -894,6 +894,93 @@ test("T46: agent_error reaches the pane, survives save/load, clears on a new att
   }
 })
 
+test("T201: свежий agent_error держит подавление диспатча ~60 мин, хотя пометка снята; инфра-блок не в очереди", () => {
+  const dir = mkdtempSync(join(tmpdir(), "dev-console-"))
+  const file = join(dir, "state.json")
+  try {
+    const l = freshLedger()
+    must(l, { op: "create", task: "петля спавнов после смерти исполнителя" })
+    must(l, { op: "set_state", id: "T1", state: "DOING", owner: "dev" })
+    beginAgent(l, { input: { agent: "general", description: "[T1] run" }, ref: "ses_t201" })
+    settleOnEvent(l, "failed", "ses_t201", "session.execution.failed")
+
+    const t = l.tasks[0]
+    assert.ok(t.agent_error_at, "штамп смерти (agent_error_at) проставлен")
+    assert.ok(agentErrorFresh(t), "свежая смерть подавляет диспатч")
+
+    // T46-канон: пометка снимается первым же set_state(DOING) — окно НЕ отпускает
+    must(l, { op: "set_state", id: "T1", state: "WAIT" })
+    must(l, { op: "set_state", id: "T1", state: "DOING", owner: "dev" })
+    assert.equal(l.tasks[0].agent_error, null, "пометка снята — как в инциденте")
+    assert.ok(agentErrorFresh(l.tasks[0]), "окно подавления пережило снятие пометки")
+
+    // новая попытка (beginAgent снимает пометку) — окно тоже переживает
+    beginAgent(l, { input: { agent: "general", description: "[T1] retry" }, ref: "ses_t201b" })
+    assert.equal(l.tasks[0].agent_error, null, "beginAgent снимает пометку")
+    assert.ok(agentErrorFresh(l.tasks[0]), "окно пережило новую попытку")
+
+    // окно истекло — подавление снято
+    l.tasks[0].agent_error_at = new Date(Date.now() - 61 * 60_000).toISOString()
+    assert.equal(agentErrorFresh(l.tasks[0]), false, "через ~60 мин окно отпущено")
+    // кривой штамп = консервативно подавляем
+    l.tasks[0].agent_error_at = "not-a-date"
+    assert.ok(agentErrorFresh(l.tasks[0]), "битый штамп = подавление")
+    // легаси: пометка без штампа подавляет (поведение до T201 сохранено)
+    l.tasks[0].agent_error_at = null
+    l.tasks[0].agent_error = "A99 умер: legacy"
+    assert.ok(agentErrorFresh(l.tasks[0]), "легаси-пометка без штампа подавляет")
+    l.tasks[0].agent_error = null
+    assert.equal(agentErrorFresh(l.tasks[0]), false, "нет пометки и нет штампа — диспатч открыт")
+
+    // DONE снимает и пометку, и окно (задача закрыта, диспачиться нечем)
+    markAgentError(l, "T1", "A99 умер: final")
+    must(l, { op: "set_state", id: "T1", state: "WAIT" })
+    must(l, { op: "set_state", id: "T1", state: "DONE", verification: "закрыта" })
+    assert.equal(l.tasks[0].agent_error, null, "DONE снимает пометку")
+    assert.equal(l.tasks[0].agent_error_at, null, "DONE снимает и окно")
+
+    // инфра-блок (авто-BLOCK рантайма, ретрай-кап T193): снимает только человек
+    const tb = freshLedger()
+    must(tb, { op: "create", task: "ретрай-кап: спавн под капу" })
+    const rt = tb.tasks[0]
+    rt.state = "BLOCKED" // так его ставит рантайм (index.ts, T193) — мимо applyOp
+    rt.why = "ретрай-кап (T193): 5 попыток / 3 смертей за час — авто-блок до разбора"
+    rt.infra_block = true
+    rt.retry_at = null
+    assert.ok(isInfraBlock(rt), "авто-BLOCK помечен как инфра-блок")
+    // ручная смена состояния (оркестратор/Основатель) = снятие инфра-блока
+    must(tb, { op: "set_state", id: "T1", state: "WAIT" })
+    assert.equal(tb.tasks[0].infra_block, false, "set_state чистит infra_block")
+
+    // штамп и инфра-блок переживают save→load (sanitizeTask поля не отбрасывает)
+    markAgentError(l, "T1", "A99 умер: persist")
+    rt.infra_block = true
+    saveLedger(file, l)
+    saveLedger(file + ".2.json", tb)
+    const back = loadLedger(file)
+    assert.ok(back.tasks[0].agent_error_at, "agent_error_at пережил рестарт")
+    assert.ok(agentErrorFresh(back.tasks[0]), "окно живо после рестарта")
+    assert.equal(loadLedger(file + ".2.json").tasks[0].infra_block, true, "infra_block пережил рестарт")
+
+    // очередь диспатча (⏭️): свежий штамп БЕЗ пометки — не кандидат
+    const q = freshLedger()
+    must(q, { op: "create", task: "свежая смерть без пометки" }) // T1
+    must(q, { op: "create", task: "старая смерть" }) // T2
+    q.tasks[0].agent_error = null
+    q.tasks[0].agent_error_at = new Date().toISOString() // пометка снята, окно держит
+    q.tasks[1].agent_error_at = new Date(Date.now() - 61 * 60_000).toISOString() // окно истекло
+    const ws = projectWorksheet(q)
+    assert.ok(ws.includes("⏭️ следующее к диспатчу: T2"), "свежий agent_error вне очереди: " + ws.split("\n").pop())
+    // инфра-блок в очереди не появляется (задача BLOCKED, а не WAIT)
+    q.tasks[1].state = "BLOCKED"
+    q.tasks[1].infra_block = true
+    q.tasks[1].why = "ретрай-кап (T193)"
+    assert.ok(!projectWorksheet(q).includes("⏭️ следующее к диспатчу: T2"), "инфра-блок не в очереди")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("T164: устаревший держатель не затирает свежие записи — CAS-слияние по updated_at", () => {
   const dir = mkdtempSync(join(tmpdir(), "dev-console-"))
   const file = join(dir, "state.json")
@@ -1296,7 +1383,7 @@ test("T166: re-examine проба не втыкает в кулдаун при �
   for (const m of ["opencode-go/mimo-v2.6-flash", "opencode/deepseek-v4.1-flash-free", "opencode/nemotron-3.5-super-vl-free", "opencode/glm-5.3-flash-free"]) {
     for (let i = 0; i < 6; i++) recordModelResultByClass(l, m, "dev:small", i % 3 !== 2, 0.2)
   }
-  // строим пул: primary живо (glm/nemotron), secondary охлаждён кроме beam —
+  // строим пул: primary живо (glm/mimo), secondary охлаждён кроме beam —
   // ИНВАРИАНТ (канон выбора): «кулдаун проигрывает отсутствию модели», поэтому
   // poolKeys = живое первичное звено; проба должна брать alt ИЗ poolKeys и alt
   // обязан быть жив (жизнь в primary гарантирована построением).
@@ -1306,7 +1393,7 @@ test("T166: re-examine проба не втыкает в кулдаун при �
     if (!childPool().primary.includes(m) && m !== "opencode/beam-free") setModelCooldown(l, m, 600_000, baseAt)
   }
   let sawReexamine = false
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 300; i++) {
     l.updated_at = new Date(baseAt + i * 101_000).toISOString() // seed re-examine меняется
     const at = baseAt + i * 61_000 // внутри 600-секундного окна: живое остаётся живым
     const r = chooseModelByClass(l, "dev:small", null, undefined, at)
@@ -3772,14 +3859,14 @@ test("T85(2): батч-горизонт WAIT по волнам — шапка �
 // трогаем). Go-тройка подписки без -free — премиум, субагенту закрыта НАВСЕГДА
 // (канон T132 «прем-инстанс → дети perClass в premium» отменён для субагентов).
 
-test("T142: политика по умолчанию — цепочка GLM free → nemotron-vl free, только *-free", () => {
+test("T142/T199: политика по умолчанию — цепочка GLM free → mimo free, только *-free (канон SKILL §9)", () => {
   assert.match(INSTANCE_MODEL, /mimo/, "инстанс = mimo (канал основателя, не трогаем — T142 п.4)")
   assert.ok(isFreeModel(DEMON_MODEL), "звено 1 = бесплатная модель (T142 п.2)")
   assert.match(DEMON_MODEL, /glm/, "звено 1 = GLM (заказ 22.10)")
-  assert.ok(isFreeModel(NEMOTRON_MODEL), "звено 2 = бесплатная модель (T142 п.2)")
-  assert.match(NEMOTRON_MODEL, /nemotron/, "звено 2 = nemotron-vl (vision, T123/T134)")
-  assert.ok(!/luna/i.test(NEMOTRON_MODEL), "luna ВЫКИНУТА из слота (за Гольфией)")
-  assert.deepEqual([...POLICY_MODELS], [DEMON_MODEL, NEMOTRON_MODEL], "детская цепочка = 2 *-free звена, премиум-INSTANCE из неё УБРАН (T142)")
+  assert.ok(isFreeModel(MIMO_MODEL), "звено 2 = бесплатная модель (T142 п.2)")
+  assert.match(MIMO_MODEL, /mimo/, "звено 2 = mimo (канон SKILL §9, T199)")
+  assert.ok(!/luna/i.test(MIMO_MODEL), "luna ВЫКИНУТА из слота (за Гольфией)")
+  assert.deepEqual([...POLICY_MODELS], [DEMON_MODEL, MIMO_MODEL], "T199-канон: цепочка = glm + mimo (SKILL §9), nemotron-* вычеркнут")
   assert.equal(modelForKey("mimo-v2.6-flash"), INSTANCE_MODEL, "ключ вкладки → Go-модель (модель вкладки не перетирается)")
   assert.equal(modelForKey("glm-5.3-flash"), DEMON_MODEL)
   assert.equal(modelForKey("deepseek-v4.1-flash"), "opencode/deepseek-v4.1-flash-free", "free-пояс: ключ deepseek → консольная free")
@@ -3794,7 +3881,7 @@ test("T142: политика по умолчанию — цепочка GLM free
   assert.equal(modelStats({ version: 1, updated_at: "x", tasks: [], agents: [], tabs: [] }).length, 0)
 })
 
-test("T142: детский гард — только *-free любого канала, luna вырезана по имени", () => {
+test("T142/T199: детский гард — канон двух моделей (glm+mimo), luna и чужие free вырезаны", () => {
   for (const m of POLICY_MODELS) {
     assert.ok(isFreeModel(m), `субагентная модель строго *-free: ${m}`)
     assert.ok(!/luna/i.test(m), `ни одной luna в детском пуле: ${m}`)
@@ -3806,8 +3893,10 @@ test("T142: детский гард — только *-free любого кан�
   assert.equal(childModelAllowed("opencode-go/mimo-v2.6-flash"), false, "премиум Go-mimo субагенту закрыт")
   assert.equal(childModelAllowed("opencode-go/glm-5.3-flash"), false, "премиум Go-GLM субагенту закрыт")
   assert.equal(childModelAllowed("opencode-go/deepseek-v4.1-flash"), false, "премиум Go-deepseek субагенту закрыт")
-  assert.ok(childModelAllowed("opencode-go/beam-free"), "free в Go-канале легальна (гард не завязан на opencode/)")
-  assert.ok(childModelAllowed(NEMOTRON_MODEL) && childModelAllowed(DEMON_MODEL), "цепочка проходит гард")
+  assert.equal(childModelAllowed("opencode-go/beam-free"), false, "T199: любая free вне канона двух моделей закрыта (в т.ч. Go-канал)")
+  assert.ok(childModelAllowed(DEMON_MODEL) && childModelAllowed(MIMO_MODEL), "канон glm+mimo проходит гард (SKILL §9)")
+  assert.equal(childModelAllowed(NEMOTRON_MODEL), false, "T199: nemotron-* вычеркнут из пула (падал 6/8)")
+  assert.equal(childModelAllowed("opencode/deepseek-v4.1-flash-free"), false, "T199: прочая free вне канона закрыта")
   assert.equal(childModelAllowed("opencode-go/gpt-4o"), false, "чужой премиум субагенту закрыт")
   // Канон «прем-инстанс → дети perClass в premium» (T132) ОТМЕНЁН: полюс не гард
   assert.ok(!POLICY_MODELS.includes(INSTANCE_MODEL), "INSTANCE_MODEL (Go-mimo) — не субагентная политика")
@@ -3858,14 +3947,17 @@ test("T142 страж v2: премиум Go-тройка и luna не прохо
 test("T66: обучаемый выбор — статистика ведёт по цепочке звеньев", () => {
   const l = freshLedger()
   for (let i = 0; i < 4; i++) recordModelResult(l, DEMON_MODEL, false)
-  assert.equal(chooseChildModel(l), NEMOTRON_MODEL, "демон(GLM) 0/4 против без данных (0.5) → следующее звено nemotron")
+  assert.equal(chooseChildModel(l), MIMO_MODEL, "демон(GLM) 0/4 против без данных (0.5) → следующее звено mimo (канон)")
 
-  for (let i = 0; i < 8; i++) recordModelResult(l, NEMOTRON_MODEL, false)
-  assert.equal(chooseChildModel(l), DEMON_MODEL, "nemotron 0/8 тоже хуже безданных → хвост цепочки (2 звена) wrap к звену 1")
+  for (let i = 0; i < 8; i++) recordModelResult(l, MIMO_MODEL, false)
+  assert.equal(chooseChildModel(l), DEMON_MODEL, "mimo 0/8 тоже хуже безданных → хвост цепочки (2 звена) wrap к звену 1")
 
   const stats = modelStats(l)
   assert.equal(stats.find((s) => s.model === DEMON_MODEL)?.fail, 4, "счётчик провалов растёт")
-  assert.equal(stats.find((s) => s.model === NEMOTRON_MODEL)?.fail, 8)
+  // T199: строка статистики звена mimo живёт под общим ключом «mimo-v2.6-flash»
+  // (в POOL_KEY_TO_MODEL ключ принадлежит INSTANCE — декрет «вкладка не
+  // перетирается»), сверяем по короткому ключу, а не по полному id.
+  assert.equal(stats.find((s) => shortModelKey(s.model) === shortModelKey(MIMO_MODEL))?.fail, 8)
   assert.equal(recordModelResult(l, "some/other-model", true), null, "мимо политики не копится")
 })
 
@@ -3873,11 +3965,11 @@ test("T66: rate limit → кулдаун: звено снимается с вы�
   const l = freshLedger()
   const until = setModelCooldown(l, DEMON_MODEL, COOLDOWN_MS, 1000)
   assert.ok(until, "кулдаун выставлен")
-  assert.equal(reserveModel(DEMON_MODEL), NEMOTRON_MODEL, "резерв = следующее звено (nemotron)")
-  assert.equal(reserveModel(NEMOTRON_MODEL), DEMON_MODEL, "хвост из двух звеньев wrap к звену 1")
+  assert.equal(reserveModel(DEMON_MODEL), MIMO_MODEL, "резерв = следующее звено (mimo, канон)")
+  assert.equal(reserveModel(MIMO_MODEL), DEMON_MODEL, "хвост из двух звеньев wrap к звену 1")
   assert.equal(reserveModel(INSTANCE_MODEL), DEMON_MODEL, "премиум-канал вне детской цепочки → первое звено, дети never/exclude")
 
-  assert.equal(chooseChildModel(l, null, 1000 + 60_000), NEMOTRON_MODEL, "демон в кулдауне → резерв (nemotron)")
+  assert.equal(chooseChildModel(l, null, 1000 + 60_000), MIMO_MODEL, "демон в кулдауне → резерв (mimo)")
   assert.equal(chooseChildModel(l, null, 1000 + COOLDOWN_MS + 1), DEMON_MODEL, "окно истекло → снова дефолт")
   assert.equal(modelStats(l)[0].cooldown_until, until, "окно живёт в ledger")
 })
@@ -3886,22 +3978,22 @@ test("T66: owner-pin уважается, пока не в кулдауне; вс
   const l = freshLedger()
   assert.equal(chooseChildModel(l, DEMON_MODEL), DEMON_MODEL, "пин qc → GLM free проходит")
   setModelCooldown(l, DEMON_MODEL, COOLDOWN_MS, 0)
-  assert.equal(chooseChildModel(l, DEMON_MODEL, 1), NEMOTRON_MODEL, "пин в кулдауне → резерв (nemotron)")
+  assert.equal(chooseChildModel(l, DEMON_MODEL, 1), MIMO_MODEL, "пин в кулдауне → резерв (mimo)")
 
   for (let i = 0; i < 4; i++) recordModelResult(l, DEMON_MODEL, false)
-  setModelCooldown(l, NEMOTRON_MODEL, COOLDOWN_MS, 0)
-  assert.equal(chooseChildModel(l, null, 1), NEMOTRON_MODEL, "всё в кулдауне → выбор по статистике (nemotron 0.5 без данных выше GLM 0/4) — не стоп")
+  setModelCooldown(l, MIMO_MODEL, COOLDOWN_MS, 0)
+  assert.equal(chooseChildModel(l, null, 1), MIMO_MODEL, "всё в кулдауне → выбор по статистике (mimo 0.5 без данных выше GLM 0/4) — не стоп")
 })
 
 // ------------------- T120-конвейер: upstream-смерти гасят скоринг -------------
 test("T153+: субагенты на GLM (декрет 15.11) — демон пинится, мёртвый эндпоинт не берётся", () => {
   const l = freshLedger()
-  for (let i = 0; i < 10; i++) recordModelResult(l, NEMOTRON_MODEL, true)
-  for (let i = 0; i < 6; i++) recordModelResult(l, NEMOTRON_MODEL, false, "upstream")
+  for (let i = 0; i < 10; i++) recordModelResult(l, MIMO_MODEL, true)
+  for (let i = 0; i < 6; i++) recordModelResult(l, MIMO_MODEL, false, "upstream")
   // Декрет: субагенты — GLM, пока демон жив; история других моделей не берётся.
   assert.equal(chooseChildModel(l), DEMON_MODEL, "демон (GLM) пинится по декрету")
   setModelCooldown(l, DEMON_MODEL, COOLDOWN_MS, 0)
-  assert.equal(chooseChildModel(l, null, 1), NEMOTRON_MODEL, "демон в кулдауне → резерв по скорингу (upstream ×2: безысторие честнее)")
+  assert.equal(chooseChildModel(l, null, 1), MIMO_MODEL, "демон в кулдауне → резерв по скорингу (upstream ×2: безысторие честнее)")
 })
 
 test("T66: «был рейт лимит, перезапусти» — сброс кулдаунов, статистика для обучения остаётся", () => {
@@ -4009,18 +4101,18 @@ test("T84: chooseModelByClass — warmup fallback to T66; owner-pin respected; a
   choice = chooseModelByClass(l, "qc", DEMON_MODEL, POLICY_MODELS, Date.now(), "premium")
   assert.equal(choice.model, DEMON_MODEL, "owner-pin qc → GLM free (pole игнорируется, T142)")
   assert.ok(choice.reason.includes("owner-pin"), "reason mentions owner-pin")
-  // Build stats: nemotron better on dev:small
-  for (let i = 0; i < 3; i++) recordModelResultByClass(l, NEMOTRON_MODEL, "dev:small", true, 5.0)
+  // Build stats: mimo better on dev:small (T199-канон)
+  for (let i = 0; i < 3; i++) recordModelResultByClass(l, MIMO_MODEL, "dev:small", true, 5.0)
   for (let i = 0; i < 3; i++) recordModelResultByClass(l, DEMON_MODEL, "dev:small", false, 1.0)
   // FIX flake: shouldReexamine сидируется от ledger.updated_at (wall-clock из
   // freshLedger) → «тихое» значение (та же стратегия, что в тесте all-in-cooldown).
   l.updated_at = "2026-10-07T12:00:00.000Z"
   choice = chooseModelByClass(l, "dev:small", null, POLICY_MODELS)
-  assert.equal(choice.model, NEMOTRON_MODEL, "nemotron wins on dev:small")
-  assert.ok(choice.reason.includes("auto: nemotron-3.5-super-vl"), "reason shows auto: nemotron-vl (второе звено free-цепочки)")
+  assert.equal(choice.model, MIMO_MODEL, "mimo wins on dev:small (канон)")
+  assert.ok(choice.reason.includes("auto: mimo-v2.6-flash"), "reason shows auto: mimo (второе звено free-цепочки)")
   // qc class separate stats: демон(GLM) лучше
   for (let i = 0; i < 3; i++) recordModelResultByClass(l, DEMON_MODEL, "qc", true, 4.0)
-  for (let i = 0; i < 3; i++) recordModelResultByClass(l, NEMOTRON_MODEL, "qc", false, 1.0)
+  for (let i = 0; i < 3; i++) recordModelResultByClass(l, MIMO_MODEL, "qc", false, 1.0)
   l.updated_at = "2026-10-07T12:00:00.000Z" // повторный пин: запись статов могла сдвинуть updated_at
   choice = chooseModelByClass(l, "qc", null, POLICY_MODELS, Date.now(), "premium")
   assert.equal(choice.model, DEMON_MODEL, "демон(GLM) wins on qc")
@@ -4043,8 +4135,8 @@ test("T84: chooseModelByClass — unavailable model filtered out; re-examine det
 test("T84: formatModelClassToken — compact token for panel", () => {
   const l = freshLedger()
   assert.equal(formatModelClassToken(l, "dev:small"), "авто: T66-дефолт")
-  for (let i = 0; i < 3; i++) recordModelResultByClass(l, NEMOTRON_MODEL, "dev:small", true, 2.0)
-  assert.equal(formatModelClassToken(l, "dev:small"), "авто: nemotron-3.5-super-vl (3 набл.)")
+  for (let i = 0; i < 3; i++) recordModelResultByClass(l, MIMO_MODEL, "dev:small", true, 2.0)
+  assert.equal(formatModelClassToken(l, "dev:small"), "авто: mimo-v2.6-flash (3 набл.)")
 })
 
 test("T84: recordModelResultByClass rejects non-policy models", () => {
@@ -4060,14 +4152,14 @@ test("T84: chooseModelByClass — all in cooldown → falls back to stats (not b
   l.updated_at = "2026-10-07T12:00:00.000Z"
   // Put all policy child links (T142: 2 free звена) in cooldown
   setModelCooldown(l, DEMON_MODEL)
-  setModelCooldown(l, NEMOTRON_MODEL)
-  // But stats favor nemotron
-  for (let i = 0; i < 3; i++) recordModelResultByClass(l, NEMOTRON_MODEL, "dev:small", true, 5.0)
+  setModelCooldown(l, MIMO_MODEL)
+  // But stats favor mimo
+  for (let i = 0; i < 3; i++) recordModelResultByClass(l, MIMO_MODEL, "dev:small", true, 5.0)
   for (let i = 0; i < 3; i++) recordModelResultByClass(l, DEMON_MODEL, "dev:small", false, 1.0)
   const choice = chooseModelByClass(l, "dev:small", null, POLICY_MODELS, 0) // at=0 → cooldowns active
-  // Should pick nemotron-vl based on stats despite cooldown (all in cooldown → pool=all)
+  // Should pick mimo based on stats despite cooldown (all in cooldown → pool=all)
   // Re-examine is deterministic; with this updated_at it should not trigger
-  assert.equal(choice.model, NEMOTRON_MODEL, "all in cooldown → stats win: " + choice.reason)
+  assert.equal(choice.model, MIMO_MODEL, "all in cooldown → stats win: " + choice.reason)
 })
 
 test("T66: таблица моделей переживает save/load и чистит мусор старых версий", () => {
@@ -5722,7 +5814,7 @@ test("T111(1): owner-pin = warmup-пин: стартует qc на GLM и отп
 
 test("T111(2): класс прогрет ДРУГОЙ моделью — GLM-пин не перехватывает, argmax честен", () => {
   const l = freshLedger()
-  recordModelResultByClass(l, NEMOTRON_MODEL, "qc", true, 1.5)
+  recordModelResultByClass(l, MIMO_MODEL, "qc", true, 1.5)
   l.updated_at = "2026-10-07T12:00:00.000Z"
   // T132 (29.10): сравнение premium-цепочки — прем-полюс (фри-инстанс берёт free-пул)
   const choice = chooseModelByClass(l, "qc", DEMON_MODEL, POLICY_MODELS, Date.now(), "premium")
@@ -5731,7 +5823,7 @@ test("T111(2): класс прогрет ДРУГОЙ моделью — GLM-п�
     choice.reason.startsWith("auto:") || choice.reason.startsWith("re-examine:"),
     "конвейер решает по score/пробе: " + choice.reason,
   )
-  assert.equal(choice.model, NEMOTRON_MODEL, "warmup-лидер nemotron выигрывает argmax (тихий сид)")
+  assert.equal(choice.model, MIMO_MODEL, "warmup-лидер mimo выигрывает argmax (тихий сид)")
 })
 
 test("T111(3): worksheet несёт линию qc-сравнения — отказы ✓/✗ и средняя скорость по моделям", () => {
@@ -5890,23 +5982,18 @@ test("T142: luna недостижим для детей даже с прогре
 
 test("T142: quotaFallbackModel — ротация по детскому free-пулу, luna/премиум неприкасаемы", () => {
   const l = freshLedger()
-  // Детская цепочка крутит себя: из звена 1 → звено 2
+  // T199: детская цепочка = ровно два звена (канон SKILL §9): glm → mimo → wrap
   const next = quotaFallbackModel(l, DEMON_MODEL)
-  assert.ok(POLICY_MODELS.includes(next) && next !== DEMON_MODEL, `ротация внутри детской цепочки: ${next}`)
-  // Консольная free-линия крутит детский free-пояс: за mimo идёт deepseek
-  assert.equal(quotaFallbackModel(l, "opencode/mimo-v2.6-flash-free"), "opencode/deepseek-v4.1-flash-free")
+  assert.equal(next, MIMO_MODEL, "ротация внутри канона: glm → mimo")
+  assert.equal(quotaFallbackModel(l, "opencode/mimo-v2.6-flash-free"), DEMON_MODEL, "mimo → wrap к голове цепочки (GLM)")
   // Премиум-строка (INSTANCE / luna) у детей в ключах не крутится: ключ mimo
   // резолвится в БЕСПЛАТНУЮ консольную модель, ротация уходит в free
   const fromPremiumKey = quotaFallbackModel(l, INSTANCE_MODEL)
   assert.ok(isFreeModel(fromPremiumKey) && !/luna/i.test(fromPremiumKey), "ключ Go-mimo у ребёнка резолвится в консольную free и уходит в пояс")
-  assert.equal(quotaFallbackModel(l, "opencode-go/gpt-6-luna"), NEMOTRON_MODEL, "luna вне детского пула → старт со второго звена цепочки")
+  assert.equal(quotaFallbackModel(l, "opencode-go/gpt-6-luna"), MIMO_MODEL, "luna вне детского пула → старт со второго звена цепочки")
   // Кулдаун пропускается: не выбирать некого → агент встал бы (T97-корень)
-  setModelCooldown(l, "opencode/deepseek-v4.1-flash-free", COOLDOWN_MS, 0)
-  assert.equal(quotaFallbackModel(l, "opencode/mimo-v2.6-flash-free", 1), "opencode/flint-40b-free", "кулдаун пропускается (шаг через охлаждённый deepseek)")
-  // 16.11 пул расширен сайт-листом: за beam идёт minimax, НОВЫЙ хвост — iceman,
-  // он и сворачивается на голову (звено 1)
-  assert.equal(quotaFallbackModel(l, "opencode/beam-free"), "opencode/minimax-m3.1-flash-free", "beam → следующее звено нового хвоста")
-  assert.equal(quotaFallbackModel(l, "opencode/iceman-free"), DEMON_MODEL, "iceman (хвост пула) → очередь с головы (GLM free)")
+  setModelCooldown(l, MIMO_MODEL, COOLDOWN_MS, 0)
+  assert.equal(quotaFallbackModel(l, DEMON_MODEL, 1), DEMON_MODEL, "альтернатива в кулдауне → возврат к себе (не пусто)")
   // Всё в кулдауне → выбор всё равно делается (работа не встаёт)
   for (const m of FREE_POOL) setModelCooldown(l, m, COOLDOWN_MS, 0)
   setModelCooldown(l, DEMON_MODEL, COOLDOWN_MS, 0)
@@ -5938,11 +6025,12 @@ test("T142: modelUsable — детский гард (только *-free, luna-�
   const l = freshLedger()
   assert.equal(modelUsable(l, INSTANCE_MODEL), false, "Go-mimo — премиум-канал основателя, субагенту не наследуется")
   assert.equal(modelUsable(l, DEMON_MODEL), true, "free-звено политики пригодно")
+  assert.equal(modelUsable(l, MIMO_MODEL), true, "звено 2 канона пригодно (T199)")
   assert.equal(modelUsable(l, "opencode/unknown-model"), false, "чужая модель не из пула")
-  assert.equal(modelUsable(l, "opencode/deepseek-v4.1-flash-free"), true, "free-пояс пригоден")
+  assert.equal(modelUsable(l, "opencode/deepseek-v4.1-flash-free"), false, "T199: free вне канона двух моделей — субагенту не пригодна")
   assert.equal(modelUsable(l, "opencode-go/gpt-6-luna"), false, "luna на Go заблокирована по имени")
   assert.equal(modelUsable(l, "opencode/gpt-6-luna"), false, "luna на консоли заблокирована по имени")
-  assert.equal(modelUsable(l, "opencode-go/beam-free"), true, "free в Go-канале легальна")
+  assert.equal(modelUsable(l, "opencode-go/beam-free"), false, "T199: вне канона — закрыта, даже free в Go")
   assert.equal(modelUsable(l, "opencode-go/mimo-v2.6-flash"), false, "премиум Go субагенту закрыт")
   setModelCooldown(l, DEMON_MODEL, COOLDOWN_MS, 0)
   assert.equal(modelUsable(l, DEMON_MODEL, 1), false, "в кулдауне не пригоден")

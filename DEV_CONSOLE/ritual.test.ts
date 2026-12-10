@@ -143,25 +143,30 @@ test("T119: недоступная модель (инцидент 28.10) НЕ в
 })
 
 // ---------------------------------------------------------------- T119-4 ---
-test("T119: карантин — модель с ≥50% отказов (≥3 прогонов) или в кулдауне выбывает из базы", () => {
-  const sick = {
-    model: NEMOTRON_MODEL,
-    ok: 1,
-    fail: 3,
-    cooldown_until: null,
-  }
-  // Кулдаунник — ключ, уникальный в детском пуле (консольный mimo-free): ключ
-  // deepseek общий с ГО-политикой (звено 2), нормализатор прошивает таблицу
-  // ключом, отказник Go-deepseek идёт первым и поглощает дубликат по ключу.
-  const cool = { model: "opencode/mimo-v2.6-flash-free", ok: 10, fail: 0, cooldown_until: new Date(AT + 600_000).toISOString() }
-  const led = ledger({ models: [sick, cool] as Ledger["models"] })
-  const decision = decideModels(led, AT, [DEMON_MODEL, NEMOTRON_MODEL])
-  const why = decision.quarantined.map((q) => `${q.model}|${q.why}`).join("\n")
-  assert.ok(why.includes("отказы 3/4"), why)
-  assert.ok(why.includes("кулдаун до"), why)
-  assert.ok(!decision.base.includes(NEMOTRON_MODEL), "отказник выбывает из базы")
-  assert.ok(!decision.base.includes("opencode/mimo-v2.6-flash-free"), "кулдаунник выбывает из базы")
-  for (const d of decision.perClass) assert.equal(d.key, "glm-5.3-flash")
+test("T119: карантин — отказник (≥50%) ИЛИ кулдаунник выбывает из базы, работа остаётся на здоровом звене", () => {
+  // T199: детский пул = ровно две модели (канон SKILL §9) — два сценария:
+  // 1) отказник (3/4) уходит из базы, работа остаётся на здоровом звене mimo
+  const healthy = [DEMON_MODEL, "opencode/mimo-v2.6-flash-free"]
+  const sickLed = ledger({
+    models: [{ model: DEMON_MODEL, ok: 1, fail: 3, cooldown_until: null }] as Ledger["models"],
+  })
+  const d1 = decideModels(sickLed, AT, healthy)
+  const why1 = d1.quarantined.map((q) => `${q.model}|${q.why}`).join("\n")
+  assert.ok(why1.includes("отказы 3/4"), why1)
+  assert.ok(!d1.base.includes(DEMON_MODEL), "отказник выбывает из базы")
+  for (const d of d1.perClass) assert.equal(d.key, "mimo-v2.6-flash", "база = здоровое звено mimo")
+  // 2) кулдаунник уходит из базы, работа остаётся на здоровом звене glm
+  const coolLed = ledger({
+    models: [
+      { model: "opencode/mimo-v2.6-flash-free", ok: 10, fail: 0, cooldown_until: new Date(AT + 600_000).toISOString() },
+    ] as Ledger["models"],
+  })
+  const d2 = decideModels(coolLed, AT, healthy)
+  const why2 = d2.quarantined.map((q) => `${q.model}|${q.why}`).join("\n")
+  assert.ok(why2.includes("кулдаун до"), why2)
+  assert.ok(!d2.base.includes("opencode/mimo-v2.6-flash-free"), "кулдаунник выбывает из базы")
+  assert.ok(d2.guards.length === 0 || d2.guards.every((g) => g.includes("инцидент 28.10")))
+  for (const d of d2.perClass) assert.equal(d.key, "glm-5.3-flash", "база = здоровое звено glm")
 })
 
 // ---------------------------------------------------------------- T119-5 ---

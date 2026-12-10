@@ -66,6 +66,16 @@ export interface Task {
   verification: string | null
   session_ref: string | null // сессия-создатель (вкладка): create помечает задачу своей сессией
   agent_error: string | null // T46: исполнитель умер (session failed/обрыв) — пометка до решения о ретрае
+  // T201 (P0 по отчёту VICZ 09.12): момент смерти исполнителя, ISO-строка.
+  // Окно подавления диспатча (~60 мин) считается ОТ ЭТОГО поля, а не от пометки:
+  // пометка agent_error снимается первым же update/set_state(DOING)/beginAgent,
+  // а окно обязано пережить любое снятие пометки — иначе петля
+  // BLOCKED→WAIT→спавн→труп (11 спавнов за 7ч под почасовую капу T193 не брались).
+  agent_error_at?: string | null
+  // T201: инфра-блок — авто-BLOCK рантайма (ретрай-кап T193 и ему подобные).
+  // Такую блокировку снимает ТОЛЬКО человек/оркестратор: авто-разблокировка T136
+  // в очередь (WAIT) её не ставит.
+  infra_block?: boolean
   created_at: string
   updated_at: string
   // T38: фазовый план/факт — опционально для обратной совместимости
@@ -366,10 +376,15 @@ export type OpOutcome =
 //    правило «модель вкладки не перетирается» в силе.
 export const INSTANCE_MODEL = "opencode-go/mimo-v2.6-flash" // парент = премиум Go-канал основателя (канон T142: «инстанс остаётся премиум-каналом»)
 export const DEMON_MODEL = "opencode/glm-5.3-flash-free" // звено 1: бесплатная GLM (заказ 22.10 GLM-первым; T142 — только *-free)
-export const NEMOTRON_MODEL = "opencode/nemotron-3.5-super-vl-free" // звено 2: бесплатный vision-лидер T123/T134 (image input)
+export const NEMOTRON_MODEL = "opencode/nemotron-3.5-super-vl-free" // история T123/T134 (vision): ВЫЧЕРКНУТ из пула (SKILL §9 — падал 6/8)
+export const MIMO_MODEL = "opencode/mimo-v2.6-flash-free" // звено 2 канона: primary DEV/RESEARCH (Founder 22.10)
 // Порядок = порядок очереди: ничья/нет данных остаётся за звеном 1.
-// Цепочка ВСЕГО ДВУХ звеньев и обе — *-free: премиум в детский пул не входит.
-export const POLICY_MODELS: readonly string[] = [DEMON_MODEL, NEMOTRON_MODEL] // T142-канон: детская цепочка = 2 *-free звена, премиум (вкл. INSTANCE) УБРАН
+// T199 (по отчёту VICZ 09.12, «делай аккуратно»): цепочка приведена к декрету
+// SKILL §9 дословно — «Пул ровно ДВЕ модели: glm-5.3-flash-free + mimo-v2.6-
+// flash-free; nemotron снят из пула… nemotron-* ID больше не использовать».
+// Прежняя T142-цепочка [glm, nemotron] декрету не соответствовала: в VICZ
+// диспатч до сих пор выбирал super-vl («работает, но пусто» — симптом 6/8).
+export const POLICY_MODELS: readonly string[] = [DEMON_MODEL, MIMO_MODEL] // T199-канон: ровно две модели (SKILL §9)
 export const COOLDOWN_MS = 10 * 60_000 // окно кулдауна после rate limit / model drop
 
 // Короткий ключ статистики («mimo-v2.6-flash» / «nemotron-3.5-super-vl») совпадает
@@ -385,11 +400,15 @@ export const NEMOTRON_KEY = shortModelKey(NEMOTRON_MODEL)
 // вкладки не перетирается»), но в ЦЕПОЧКЕ ДЕТЕЙ его нет — субагент не бывает
 // премиумом. reserveModel/chooseChildModel/chooseModelByClass/quotaFallbackModel
 // дополнительно строго гардятся childModelAllowed (free + не luna).
-export const POLICY_KEYS: readonly string[] = [DEMON_KEY, NEMOTRON_KEY]
+// T199: звено 2 канона — mimo-free. Его короткий ключ «mimo-v2.6-flash» ОБЩИЙ
+// с INSTANCE_KEY (декрет «модель вкладки не перетирается»): в KEY_TO_MODEL
+// mimo-ключ навсегда принадлежит INSTANCE (Go-премиум), а детские функции
+// резолвят звено через CHILD_KEY_TO_MODEL (там ключ → консольный free).
+export const POLICY_KEYS: readonly string[] = [DEMON_KEY, shortModelKey(MIMO_MODEL)]
 const KEY_TO_MODEL: Record<string, string> = {
   [INSTANCE_KEY]: INSTANCE_MODEL,
   [DEMON_KEY]: DEMON_MODEL,
-  [NEMOTRON_KEY]: NEMOTRON_MODEL,
+  [NEMOTRON_KEY]: NEMOTRON_MODEL, // история статистики: супер-vl больше не выбирается
 }
 
 // T132 (канон Основателя 29.10): в карту ключ→модель входят ВСЕ модели,
@@ -465,10 +484,26 @@ const POOL_KEY_TO_MODEL: Record<string, string> = (() => {
 // Go-тройка подписки (mimo/glm/deepseek без суффикса) детям тоже закрыта.
 // Разрешено ровно одно: *-free в ЛЮБОМ канале (opencode или opencode-go).
 // Факт смертей: консольный free = квота (A146/A148/A149/A150), beam/iceman-go = гео-блок (A147).
+
+// T199 (заказ Основателя «делай аккуратно», по отчёту VICZ 09.12): канон SKILL §9
+// дословно — «Пул ровно ДВЕ модели (Founder, 22.10): glm-5.3-flash-free
+// (демон/QC, ничья → GLM) + mimo-v2.6-flash-free. nemotron снят из пула — падал
+// в 6/8 запусков (rate limit / деградация провайдера): nemotron-* ID больше не
+// использовать». T142-цепочка [glm, nemotron] и FREE_POOL к декрету НЕ приводили:
+// в VICZ 09.12 диспатч до сих пор выбирал nemotron-3.5-super-vl («работает, но
+// пусто» — тот же симптом, что и в 6/8). Гард = ОДНО место: этот предикат решает
+// за childPool / CHILD_KEY_TO_MODEL / CHILD_MODELS / chooseModelByClass / финальный
+// страж перед спавном (index.ts T142). NEMOTRON_MODEL остаётся константой
+// истории — ключи статистики старых прогонов читаются как раньше.
+export const CANON_CHILD_POOL: readonly string[] = [
+  DEMON_MODEL, // opencode/glm-5.3-flash-free — демон/QC, ничья → GLM
+  "opencode/mimo-v2.6-flash-free", // primary DEV/RESEARCH
+]
 export function childModelAllowed(model: unknown): boolean {
   const m = String(model)
   if (/luna/i.test(m)) return false
-  return isFreeModel(m)
+  if (!isFreeModel(m)) return false // премиум субагенту НИКОГДА (T142)
+  return CANON_CHILD_POOL.includes(m) // T199: ровно две модели канона (SKILL §9)
 }
 
 // luna = закрытая модель Гольфии (~/.config/opencode/agents/golfia.md — её
@@ -511,7 +546,9 @@ export function poleModels(pole: ModelPole): string[] {
 }
 export function poleKeys(pole: ModelPole): string[] {
   if (pole === "free") return [...FREE_KEYS]
-  return POLICY_KEYS.filter((k) => !isFreeModel(KEY_TO_MODEL[k]))
+  // T199: mimo-ключ общий с INSTANCE — «непремиумность» звена решаем по
+  // детской карте (free), а не по KEY_TO_MODEL (там mimo → Go-премиум).
+  return POLICY_KEYS.filter((k) => !isFreeModel(CHILD_KEY_TO_MODEL[k] ?? KEY_TO_MODEL[k]))
 }
 
 // Пул выбора ИНСТАНСА (первичный = полюс инстанса; вторичный = аварийный
@@ -769,16 +806,15 @@ export function errorTextOfPayload(payload: unknown): string {
 }
 
 export function reserveModel(model: string): string {
-  // Резерв = следующее звено детской цепочки в порядке очереди (T142: цепочка
-  // из двух free-звеньев): GLM free → nemotron free → сwrap к GLM free.
-  // «Не прет → следующая»; чужая модель не в цепочке → старт с первого звена.
-  // Гард (childModelAllowed) отрезает любое не-*/-free звено — luna и премиум
-  // в детский резерв не попадут даже при будущих правках POLICY_MODELS.
-  const chain = POLICY_KEYS.filter((k) => childModelAllowed(KEY_TO_MODEL[k]))
-  const usable = chain.length > 0 ? chain : POLICY_KEYS
-  const i = usable.indexOf(shortModelKey(model))
-  const next = usable[i < 0 ? 0 : (i + 1) % usable.length]
-  return KEY_TO_MODEL[next] ?? DEMON_MODEL
+  // T199: резерв = следующее звено ДЕТСКОЙ цепочки (CHILD_KEYS: glm → mimo,
+  // канон SKILL §9). KEY_TO_MODEL больше не участвует: mimo-ключ там принадлежит
+  // INSTANCE («модель вкладки не перетирается»), а ребёнок резолвится в free
+  // через CHILD_KEY_TO_MODEL. «Не прет → следующая»; чужая модель не в цепочке →
+  // старт с первого звена. Гард (childModelAllowed) в CHILD_KEYS уже зашит.
+  const chain = CHILD_KEYS
+  const i = chain.indexOf(shortModelKey(model))
+  const next = chain[i < 0 ? 0 : (i + 1) % chain.length]
+  return CHILD_KEY_TO_MODEL[next] ?? DEMON_MODEL
 }
 
 // Выбор модели для ребёнка (диспатч демона): строго одна из двух моделей
@@ -788,9 +824,10 @@ export function reserveModel(model: string): string {
 // кулдауне → кулдаун проигрывает выбору (останавливать всю работу нельзя).
 export function chooseChildModel(ledger: Ledger, preferred?: string | null, at: number = Date.now()): string {
   const stats = modelStats(ledger)
-  // Детский гард (T142): пул = childModelAllowed-звенья политики. Премиум/luna в
-  // детском выборе не живёт, даже если кто-то вернёт премиум в политику.
-  const allowed = POLICY_KEYS.filter((key) => childModelAllowed(KEY_TO_MODEL[key]))
+  // Детский гард (T142) + канон T199: пул = CHILD_KEYS (glm → mimo, SKILL §9).
+  // Премиум/luna/nemotron-* в детском выборе не живёт, даже если кто-то вернёт
+  // их в политику или FREE_POOL.
+  const allowed = CHILD_KEYS.filter((key) => childModelAllowed(CHILD_KEY_TO_MODEL[key]))
   const free = allowed.filter((key) => !onCooldown(stats.find((s) => shortModelKey(s.model) === key), at))
   const pool = free.length > 0 ? free : [...allowed]
   const prefKey = preferred ? shortModelKey(preferred) : null
@@ -1637,6 +1674,9 @@ export function beginAgent(
     empty_first: 0,
   }
   // T46: новая попытка по задаче — пометка о смерти предыдущего исполнителя снята.
+  // T201: ОКНО подавления (agent_error_at) при этом остаётся — новая попытка
+  // начинается только после спавна, который и так прошёл гейт; после смерти
+  // штамп обновится. Снимать окно здесь = вернуть петлю из отчёта VICZ.
   if (boundTask) boundTask.agent_error = null
   ledger.agents.push(agent)
   return agent
@@ -2004,8 +2044,41 @@ export function markAgentError(
   const t = ledger.tasks.find((x) => x.id === taskId)
   if (!t) return undefined
   t.agent_error = clip(note, MAX_AGENT_ERROR_CHARS)
+  // T201: штамп смерти — от него тикает окно подавления диспатча. Живёт
+  // НЕЗАВИСИМО от пометки: снятие agent_error окно не сбрасывает.
+  t.agent_error_at = now()
   t.updated_at = now()
   return t
+}
+
+// ==================== T201 (окно подавления диспатча, P0) ====================
+// Окно подавления диспатча после смерти исполнителя. Пометка agent_error
+// снимается первым же update/set_state(DOING)/beginAgent (T46-канон: ретрай не
+// наследует чужую смерть) — и диспатч тут же пускал задачу, которая падала
+// снова: 11 спавнов за 7ч не упирались в почасовую капу T193 → петля
+// BLOCKED→WAIT→спавн→труп. Поэтому окно считается по agent_error_at и
+// переживает снятие пометки.
+export const AGENT_ERROR_SUPPRESS_MS = 60 * 60_000 // ~60 мин (заказ T201)
+
+// Свежая ли смерть: true — диспатч подавлен. Легаси-запись без agent_error_at,
+// но с пометкой — тоже подавлена (времени нет, консервативно). Кривая строка
+// времени — подавляем (безопаснее лишний раз не спавнить мёртвого ребёнка).
+export function agentErrorFresh(
+  t: Pick<Task, "agent_error" | "agent_error_at">,
+  nowMs: number = Date.now(),
+): boolean {
+  if (t.agent_error_at) {
+    const at = Date.parse(t.agent_error_at)
+    if (!Number.isFinite(at)) return true
+    return nowMs - at < AGENT_ERROR_SUPPRESS_MS
+  }
+  return Boolean(t.agent_error)
+}
+
+// Инфра-блок (авто-BLOCK рантайма, ретрай-кап T193): в очередь диспатча не
+// ставится, авто-разблокировка T136 его не снимает. Снимает только человек.
+export function isInfraBlock(t: Pick<Task, "infra_block">): boolean {
+  return t.infra_block === true
 }
 
 // ==================== T97 (дефект диспатча/самоотчёта, 09.10) ==============
@@ -3157,6 +3230,10 @@ function sanitizeTask(raw: unknown): Task {
     verification: s(r.verification),
     session_ref: s(r.session_ref),
     agent_error: s(r.agent_error),
+    // T201: ISO-время смерти исполнителя + признак инфра-блока. Легаси-записи
+    // без ключей грузятся как «нет окна / не инфра-блок» — поведение прежнее.
+    agent_error_at: typeof r.agent_error_at === "string" && r.agent_error_at.trim() !== "" ? r.agent_error_at : null,
+    infra_block: r.infra_block === true,
     created_at: typeof r.created_at === "string" ? r.created_at : now(),
     updated_at: typeof r.updated_at === "string" ? r.updated_at : now(),
     est_min: n(r.est_min),
@@ -3651,6 +3728,8 @@ function opCreate(ledger: Ledger, input: OpInput, idFile?: string): OpOutcome {
     // wake/ETA уйдут вкладке-владельцу, а не «последней инжектированной».
     session_ref: typeof input.session_ref === "string" && input.session_ref.trim() !== "" ? input.session_ref.trim() : null,
     agent_error: null, // новая задача — смертей ещё не было
+    agent_error_at: null, // T201: окна подавления диспатча нет
+    infra_block: false, // T201: инфра-блока нет — авто-разблокировка не мешает
     created_at: ts,
     updated_at: ts,
     est_min: estMin,
@@ -3759,8 +3838,15 @@ function opSetState(ledger: Ledger, input: OpInput): OpOutcome {
   // T46: пометка agent_error снимается, когда вопрос решён: новая попытка
   // (вход в DOING) либо закрытие задачи с верификацией (DONE) — ретрай не
   // наследует чужую смерть.
+  // T201: ОКНО подавления (agent_error_at) при этом НЕ снимается — снятие
+  // пометки не должно открывать диспатч раньше ~60 мин (петля из отчёта VICZ).
+  // В DONE снимаем оба: задача закрыта, диспачиться ей уже нечем.
   if (target === "DOING" || target === "DONE") t.agent_error = null
-  
+  if (target === "DONE") t.agent_error_at = null
+  // T201: любая ручная смена состояния = решение человека/оркестратора —
+  // инфра-блок снят (иначе его мог бы снять только прямой мутатор рантайма).
+  t.infra_block = false
+
   // T38: Record phase completion for history (actual vs estimated)
   // When a child phase (with parent) goes DONE, the fact is already in ledger
   // via created_at/updated_at. No extra table needed - we use existing records.
@@ -4044,9 +4130,11 @@ export function projectWorksheet(ledger: Ledger): string {
   }
   // T136: следующее к диспатчу — старейшая WAIT без неснятой ошибки исполнителя
   // и без висящего retry-таймера (конфликт региона проверяется на диспатче).
+  // T201: свежий agent_error (окно ~60 мин по agent_error_at) тоже вне очереди —
+  // пометка могла быть снята первым же update/set_state, окно — нет.
   const nowMs = Date.now()
   const next = [...all]
-    .filter((t) => t.state === "WAIT" && !t.agent_error)
+    .filter((t) => t.state === "WAIT" && !t.agent_error && !agentErrorFresh(t, nowMs))
     .filter((t) => !t.retry_at || nowMs >= Date.parse(t.retry_at))
     .sort((a, b) => (Date.parse(a.updated_at) || 0) - (Date.parse(b.updated_at) || 0))[0]
   if (next) lines.push(`⏭️ следующее к диспатчу: ${next.id} · ${(next.task ?? "").slice(0, 60)}`)
