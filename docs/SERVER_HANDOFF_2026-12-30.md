@@ -32,7 +32,7 @@
 | russia.lavk.in | WordPress, RU (второй сайт в `/russia/`, БД `lavk_ru`) | ✅ | вход: обычный `/wp-login.php` |
 | angel.lavk.in | LAVK Angels — Node-приложение (Sophie) | ✅ | systemd `angel.service`, порт 8790 |
 | n00sphere.ru (+www) | Next.js 14 | ✅ | systemd `n00sphere.service`, порт 3013 |
-| catchup.app | статика (заглушка «Сайт переезжает») | ⏳ | ждёт SSL |
+| catchup.app | статика (заглушка «Сайт переезжает») | — | ⚠️ **домен потерян**: NS `atom.com`, A → чужой AWS. Код сохранён на сервере, домен не эксплуатируем |
 | familyapartment.club | статика (заглушка) | ⏳ | ждёт SSL |
 | angl.money | статика (заглушка) | ⏳ | ждёт SSL |
 
@@ -77,8 +77,13 @@
 
 ## 7. Что осталось (TODO)
 
-- [ ] DNS: у трёх статических доменов (catchup.app, angl.money, familyapartment.club) проверить A-записи → 5.253.57.7 и выпустить SSL.
-- [ ] **SPF n00sphere.ru всё ещё `ip4:141.8.192.16`** — заменить на `5.253.57.7`, иначе письма с нового сервера будут фейлить SPF.
+- [ ] ~~DNS: catchup.app~~ — домен вне зоны контроля (NS atom.com → AWS), снимаем с повестки; код лежит в `/home/lavk/domains/catchup.app/public_html`
+- [ ] familyapartment.club, angl.money — по решению основателя пока не трогаем
+- [x] ~~SPF n00sphere.ru~~ — обновлён основателем: `v=spf1 ip4:5.253.57.7 ~all` ✓
+- [x] **DKIM** — TXT `mail._domainkey` добавлены основателем в Cloudflare (обе зоны), ключи сверены с DNS (`opendkim-testkey` exit=0), подпись проверена криптографически (dkimpy PASS: `d=lavk.in` и `d=n00sphere.ru`, `s=mail`). ⚠️ Формат `KeyTable` в opendkim 2.11.0 — `имя-ключа домен:селектор:путь` (три значения); неверный формат даёт `KeyTable entry ... corrupt` и письма уходят без подписи.
+- [ ] **PTR / rDNS для 5.253.57.7 → `mail.lavk.in`** — настраивается в панели провайдера VPS (не в Cloudflare). Без него Gmail помечает письма как спам.
+- [ ] **Прогрев IP** — новый IP с нулевой репутацией; письма 1–2 недели могут падать в спам. Чёрные списки (Spamhaus/Spamcop/Barracuda/SORBS) уже чисты.
+- [ ] DMARC можно ужесточить до `p=quarantine`, когда пойдут реальные письма без жалоб.
 - [ ] Судьба xray-туннелей — решение основателя.
 - [ ] Пароли почтовых ящиков: два ключевых сохранены старыми, остальные сгенерированы (см. `/root/migration/mail_passwords.txt`) — раздать команде.
 - [ ] Расписания cron-джобов n00sphere — уточнить у команды, совпадают ли с прежними (прежние расписания из панели Sprinthost были недоступны).
